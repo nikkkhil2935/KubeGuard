@@ -14,3 +14,4 @@ jobs:
           python-version: '3.11'
       - run: pip install -r dashboard/requirements.txt
       - run: python -m unittest discover -s tests -p test_dashboard_actions.py
+      - run: python -m unittest discover -s tests -p test_cluster_state.py
