@@ -247,7 +247,7 @@ def api_summary():
 async def api_trigger_crash():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "warning", "message": "Triggering crash via API gateway..."})
     try:
-        response = await asyncio.to_thread(requests.get, f"{GATEWAY_URL}/crash", timeout=3)
+        response = await asyncio.to_thread(requests.post, f"{GATEWAY_URL}/crash", headers={"Authorization": "Bearer " + os.getenv("KG_CONTROL_TOKEN", "")}, timeout=3, allow_redirects=False)
         response.raise_for_status()
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail="Crash request to gateway failed") from exc
