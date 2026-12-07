@@ -1889,3 +1889,7 @@ Contributions are welcome! Please open an issue or pull request for bug fixes, i
 <p align="center">
   <strong>Built with ❤️ by Team S8UL</strong>
 </p>
+
+## Operator control API security
+
+Configure `KG_CONTROL_TOKEN` (at least 32 high-entropy characters) in the Python dashboard process environment before enabling crash and notification actions. The live and Next.js dashboards prompt for it on each action; it is never built into a browser bundle or automatically injected by the proxy. The older dashboard's `/api/crash` also requires the Authorization bearer header. Keep the dashboard, gateway, direct chaos endpoints, Prometheus and cluster services on a private network; this change does not authenticate read-only monitoring or direct service endpoints. Use HTTPS for remote access.
