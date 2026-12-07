@@ -8,6 +8,7 @@ import threading
 import time
 from datetime import datetime
 
+import os
 import requests
 from colorama import Fore, Style, init
 
@@ -51,7 +52,7 @@ def oom_attack(namespace, pod):
     ip = pod_ip(namespace, pod)
     if ip:
         try:
-            requests.get(f"http://{ip}:8000/oom", timeout=2)
+            requests.post(f"http://{ip}:8000/oom", headers={"Authorization": "Bearer " + os.environ["KG_CONTROL_TOKEN"]}, timeout=2, allow_redirects=False).raise_for_status()
         except Exception:
             pass
     print(f"{Fore.RED}[OOM] {pod}{Style.RESET_ALL}")
@@ -64,7 +65,7 @@ def cpu_bomb(namespace, pod, duration=20):
         if not ip:
             return
         try:
-            requests.get(f"http://{ip}:8000/stress", timeout=duration + 5)
+            requests.post(f"http://{ip}:8000/stress", headers={"Authorization": "Bearer " + os.environ["KG_CONTROL_TOKEN"]}, timeout=duration + 5, allow_redirects=False).raise_for_status()
         except Exception:
             pass
 
