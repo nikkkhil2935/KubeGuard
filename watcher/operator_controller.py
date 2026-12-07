@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """KubeGuard Operator - Watches K8s events, auto-remediates, and alerts Discord."""
 import json
+from collections import deque
 import os
 import time
 from datetime import datetime, timezone
@@ -31,7 +32,7 @@ except Exception:
 v1 = client.CoreV1Api()
 
 CRASH_REASONS = {"CrashLoopBackOff", "OOMKilled", "Error", "ImagePullBackOff"}
-incident_log = []
+incident_log = deque(maxlen=1000)
 
 
 def log_incident(pod, reason, action, severity="warning"):
@@ -48,9 +49,9 @@ def log_incident(pod, reason, action, severity="warning"):
 
 def auto_remediate(pod_name, reason, restart_count):
     if restart_count > 10:
-        print(f"{Fore.RED}[REMEDIATE] Force deleting {pod_name}{Style.RESET_ALL}")
+        print(f"{Fore.RED}[REMEDIATE] Deleting {pod_name}{Style.RESET_ALL}")
         v1.delete_namespaced_pod(name=pod_name, namespace=NAMESPACE)
-        return "force-delete"
+        return "pod-delete"
     if reason == "OOMKilled":
         print(f"{Fore.YELLOW}[REMEDIATE] OOM event on {pod_name}{Style.RESET_ALL}")
         return "oom-restart"
@@ -151,12 +152,17 @@ def watch_pods():
         evt_type = event["type"]
         pod_name = pod_obj.metadata.name
         phase = pod_obj.status.phase or "Unknown"
-        cs = (pod_obj.status.container_statuses or [None])[0]
+        statuses = pod_obj.status.container_statuses or []
+        if evt_type == 'DELETED':
+            known_crashes.pop(pod_name, None)
+            continue
+        cs = next((c for c in statuses if c.state and ((c.state.waiting and c.state.waiting.reason in CRASH_REASONS) or (c.state.terminated and c.state.terminated.reason in CRASH_REASONS))), None)
+        cs = cs or (statuses[0] if statuses else None)
 
         if not cs:
             continue
 
-        restarts = cs.restart_count
+        restarts = sum(c.restart_count or 0 for c in statuses)
         crash_reason = None
         if cs.state and cs.state.waiting and cs.state.waiting.reason in CRASH_REASONS:
             crash_reason = cs.state.waiting.reason
@@ -165,18 +171,20 @@ def watch_pods():
 
         if crash_reason:
             prev = known_crashes.get(pod_name)
-            if prev != crash_reason:
+            tier = 2 if restarts > 10 else 1 if restarts > 8 else 0
+            if prev != (crash_reason, tier):
                 severity = "critical" if restarts > 8 else "warning"
-                action = auto_remediate(pod_name, crash_reason, restarts)
+                managed = any(ref.controller and ref.kind == 'ReplicaSet' for ref in (pod_obj.metadata.owner_references or []))
+                action = auto_remediate(pod_name, crash_reason, restarts) if managed else 'observe-unmanaged-pod'
                 discord_alert(pod_name, crash_reason, restarts, action, severity)
                 slack_alert(pod_name, crash_reason, restarts, action, severity)
                 log_incident(pod_name, crash_reason, action, severity)
-                known_crashes[pod_name] = crash_reason
+                known_crashes[pod_name] = (crash_reason, tier)
                 tone = Fore.RED if severity == "critical" else Fore.YELLOW
                 print(
                     f"{tone}[CRASH] {pod_name} | reason={crash_reason} | restarts={restarts} | action={action}{Style.RESET_ALL}"
                 )
-        elif cs.ready and pod_name in known_crashes:
+        elif phase == 'Running' and all(c.ready for c in statuses) and pod_name in known_crashes:
             known_crashes.pop(pod_name, None)
             discord_alert(pod_name, "Recovered", restarts, "Self-healed", recovered=True)
             slack_alert(pod_name, "Recovered", restarts, "Self-healed", recovered=True)
