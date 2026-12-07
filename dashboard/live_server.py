@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """KubeGuard Unified Live Dashboard - Professional all-in-one ops view on port 9001."""
 import asyncio
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -83,11 +84,16 @@ def _query_prometheus(query: str) -> float:
         response.raise_for_status()
         payload = response.json()
         if payload.get("status") != "success":
-            return 0.0
-        results = payload.get("data", {}).get("result", [])
-        return sum(float(item["value"][1]) for item in results)
-    except Exception:
-        return 0.0
+            raise ValueError("Prometheus query failed")
+        results = payload["data"]["result"]
+        if not isinstance(results, list):
+            raise ValueError("Unexpected Prometheus result")
+        value = sum(float(item["value"][1]) for item in results)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite Prometheus result")
+        return value
+    except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=503, detail="Prometheus metrics unavailable") from exc
 
 
 def _prometheus_up() -> bool:
@@ -109,20 +115,23 @@ def _grafana_up() -> bool:
 def _get_cluster_state():
     try:
         pods = v1.list_namespaced_pod(NAMESPACE, _request_timeout=K8S_LIST_TIMEOUT).items
-    except Exception:
-        return []
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Kubernetes cluster state unavailable") from exc
 
     state = []
     for pod in pods:
-        cs = (pod.status.container_statuses or [None])[0]
-        restarts = cs.restart_count if cs else 0
-        ready = cs.ready if cs else False
+        labels = pod.metadata.labels or {}
+        statuses = pod.status.container_statuses or []
+        restarts = sum(cs.restart_count or 0 for cs in statuses)
         phase = pod.status.phase or "Unknown"
-        reason = ""
-        if cs and cs.state and cs.state.waiting:
-            reason = cs.state.waiting.reason or ""
-        elif cs and cs.state and cs.state.terminated:
-            reason = cs.state.terminated.reason or ""
+        ready = phase == "Running" and bool(statuses) and all(cs.ready for cs in statuses)
+        reasons = []
+        for cs in statuses:
+            if cs.state and cs.state.waiting:
+                reasons.append(cs.state.waiting.reason or "")
+            elif cs.state and cs.state.terminated:
+                reasons.append(cs.state.terminated.reason or "")
+        reason = next((r for r in reasons if r in CRASH_REASONS), next((r for r in reasons if r), ""))
 
         state.append(
             {
@@ -131,7 +140,7 @@ def _get_cluster_state():
                 "ready": ready,
                 "restarts": restarts,
                 "reason": reason,
-                "service": pod.metadata.labels.get("component", pod.metadata.labels.get("app", "?")),
+                "service": labels.get("component", labels.get("app", "?")),
             }
         )
     return state
@@ -817,8 +826,9 @@ async def disconnect(sid):
 async def background_task():
     while True:
         try:
-            pods = _get_cluster_state()
-            await sio.emit('metrics', {"pods": pods, "summary": _summary(pods)})
+            pods = await asyncio.to_thread(_get_cluster_state)
+            summary = await asyncio.to_thread(_summary, pods)
+            await sio.emit('metrics', {"pods": pods, "summary": summary})
         except Exception as e:
             print(f"Error in background task: {e}")
         await asyncio.sleep(2)
