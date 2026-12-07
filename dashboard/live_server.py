@@ -103,21 +103,23 @@ def _grafana_up() -> bool:
 def _get_cluster_state():
     try:
         pods = v1.list_namespaced_pod(NAMESPACE, _request_timeout=K8S_LIST_TIMEOUT).items
-    except Exception:
-        return []
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Kubernetes cluster state unavailable") from exc
 
     state = []
     for pod in pods:
         labels = pod.metadata.labels or {}
-        cs = (pod.status.container_statuses or [None])[0]
-        restarts = cs.restart_count if cs else 0
-        ready = cs.ready if cs else False
+        statuses = pod.status.container_statuses or []
+        restarts = sum(cs.restart_count or 0 for cs in statuses)
         phase = pod.status.phase or "Unknown"
-        reason = ""
-        if cs and cs.state and cs.state.waiting:
-            reason = cs.state.waiting.reason or ""
-        elif cs and cs.state and cs.state.terminated:
-            reason = cs.state.terminated.reason or ""
+        ready = phase == "Running" and bool(statuses) and all(cs.ready for cs in statuses)
+        reasons = []
+        for cs in statuses:
+            if cs.state and cs.state.waiting:
+                reasons.append(cs.state.waiting.reason or "")
+            elif cs.state and cs.state.terminated:
+                reasons.append(cs.state.terminated.reason or "")
+        reason = next((r for r in reasons if r in CRASH_REASONS), next((r for r in reasons if r), ""))
 
         state.append(
             {
@@ -793,8 +795,9 @@ async def disconnect(sid):
 async def background_task():
     while True:
         try:
-            pods = _get_cluster_state()
-            await sio.emit('metrics', {"pods": pods, "summary": _summary(pods)})
+            pods = await asyncio.to_thread(_get_cluster_state)
+            summary = await asyncio.to_thread(_summary, pods)
+            await sio.emit('metrics', {"pods": pods, "summary": summary})
         except Exception as e:
             print(f"Error in background task: {e}")
         await asyncio.sleep(2)
