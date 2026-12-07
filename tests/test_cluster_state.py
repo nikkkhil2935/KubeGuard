@@ -32,3 +32,24 @@ class ClusterStateTests(unittest.TestCase):
     def test_empty_cluster_is_valid(self):
         with patch.object(dashboard.v1, "list_namespaced_pod", return_value=NS(items=[])):
             self.assertEqual(dashboard._get_cluster_state(), [])
+
+
+class PrometheusTests(unittest.TestCase):
+    def test_unavailable_prometheus_is_not_zero(self):
+        with patch.object(dashboard.requests, "get", side_effect=dashboard.requests.Timeout("offline")):
+            with self.assertRaises(HTTPException) as error:
+                dashboard._query_prometheus("example")
+            self.assertEqual(error.exception.status_code, 503)
+
+    def test_valid_empty_result_is_zero(self):
+        response = NS(raise_for_status=lambda: None, json=lambda: {"status": "success", "data": {"result": []}})
+        with patch.object(dashboard.requests, "get", return_value=response):
+            self.assertEqual(dashboard._query_prometheus("example"), 0)
+
+    def test_invalid_metric_is_unavailable(self):
+        for payload in [{"status": "error"}, {"status": "success", "data": {"result": [{"value": [0, "NaN"]}]}}]:
+            response = NS(raise_for_status=lambda: None, json=lambda: payload)
+            with patch.object(dashboard.requests, "get", return_value=response):
+                with self.assertRaises(HTTPException) as error:
+                    dashboard._query_prometheus("example")
+                self.assertEqual(error.exception.status_code, 503)
