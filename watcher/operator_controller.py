@@ -174,7 +174,7 @@ def watch_pods():
             tier = 2 if restarts > 10 else 1 if restarts > 8 else 0
             if prev != (crash_reason, tier):
                 severity = "critical" if restarts > 8 else "warning"
-                managed = any(ref.controller and ref.kind == 'ReplicaSet' for ref in (pod_obj.metadata.owner_references or []))
+                managed = (pod_obj.metadata.labels or {}).get('app') in {'microservice', 'kubeguard-advanced'} and any(ref.controller and ref.kind == 'ReplicaSet' for ref in (pod_obj.metadata.owner_references or []))
                 action = auto_remediate(pod_name, crash_reason, restarts) if managed else 'observe-unmanaged-pod'
                 discord_alert(pod_name, crash_reason, restarts, action, severity)
                 slack_alert(pod_name, crash_reason, restarts, action, severity)

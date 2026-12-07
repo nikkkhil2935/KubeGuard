@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """KubeGuard Failure Predictor - Predicts crashes from Prometheus metrics."""
-import requests, time, os
+import requests, time, os, math
 from pathlib import Path
 from datetime import datetime
 from dotenv import load_dotenv
@@ -25,16 +25,18 @@ warned = set()
 def query(q):
     try:
         r = requests.get(f"{PROMETHEUS}/api/v1/query", params={"query":q}, timeout=5)
+        r.raise_for_status()
         data = r.json()
         if data["status"] == "success": return data["data"]["result"]
-    except: pass
-    return []
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        print(f'Prometheus unavailable: {exc}')
+    return None
 
 
 def risk_score(pod, restarts):
     score, reasons = 0, []
-    prev = prev_restarts.get(pod, 0)
-    delta = restarts - prev
+    prev = prev_restarts.get(pod, restarts)
+    delta = max(0, restarts - prev)
     if restarts > 5:
         score += 30; reasons.append(f"High total restarts ({int(restarts)})")
     if delta > 2:
@@ -73,15 +75,19 @@ def run():
     print(f"{Fore.CYAN}Failure Predictor STARTED | prometheus={PROMETHEUS}{Style.RESET_ALL}")
     while True:
         print(f"\n{Fore.BLUE}[{datetime.now().strftime('%H:%M:%S')}] Analyzing...{Style.RESET_ALL}")
-        results = query(f'kube_pod_container_status_restarts_total{{namespace="{NAMESPACE}"}}')
+        results = query(f'sum by (pod) (kube_pod_container_status_restarts_total{{namespace="{NAMESPACE}"}})')
         if not results:
             print(f"{Fore.YELLOW}No data from Prometheus. Is it port-forwarded?{Style.RESET_ALL}")
         else:
             print(f"  {'POD':<45} {'RESTARTS':>10} {'RISK':>8} STATUS")
             print(f"  {'-'*75}")
+            current = {}
             for r in results:
                 pod = r["metric"].get("pod","?")
                 restarts = float(r["value"][1])
+                if not math.isfinite(restarts) or restarts < 0:
+                    continue
+                current[pod] = restarts
                 score, reasons = risk_score(pod, restarts)
                 if score >= 60:
                     c, status = Fore.RED, "HIGH RISK"
@@ -92,7 +98,12 @@ def run():
                     c, status = Fore.GREEN, "HEALTHY"
                     warned.discard(pod)
                 print(f"  {c}{pod:<45} {int(restarts):>10} {score:>7}%  {status}{Style.RESET_ALL}")
-        prev_restarts.update({r["metric"].get("pod","?"):float(r["value"][1]) for r in results})
+            prev_restarts.clear()
+            prev_restarts.update(current)
+            warned.intersection_update(current)
+        if results is not None and not results:
+            prev_restarts.clear()
+            warned.clear()
         time.sleep(INTERVAL)
 
 

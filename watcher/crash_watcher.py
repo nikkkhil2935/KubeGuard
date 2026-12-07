@@ -119,10 +119,10 @@ def run():
                     if not discord_alert(name, status, restarts, msg, restart_delta=restart_delta):
                         continue
                     cache[name] = {"status":status,"restarts":restarts,"alerted":True}
-                elif restart_delta > 0:
+                elif restart_delta > 0 and not recovered:
                     if not discord_alert(name, status, restarts, msg, restart_delta=restart_delta):
                         continue
-                    cache[name] = {"status":status,"restarts":restarts,"alerted":crashed}
+                    cache[name] = {"status":status,"restarts":restarts,"alerted":crashed or prev["alerted"]}
                 elif recovered:
                     if not discord_alert(name, status, restarts, recovered=True, restart_delta=restart_delta):
                         continue

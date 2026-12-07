@@ -21,8 +21,8 @@ else:
 
 app = FastAPI(title="KubeGuard Dashboard")
 
-NAMESPACE = "kubeguard"
-SERVICE_URL = "http://localhost:30080"
+NAMESPACE = os.getenv("NAMESPACE", "kubeguard")
+SERVICE_URL = os.getenv("SERVICE_URL", "http://localhost:30080")
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://localhost:30090")
 CRASH_REASONS = {"CrashLoopBackOff", "Error", "OOMKilled", "ImagePullBackOff"}
 
@@ -86,51 +86,40 @@ def get_pods():
     """Fetch pods from Kubernetes."""
     r = subprocess.run(
         ["kubectl", "get", "pods", "-n", NAMESPACE, "-o", "json"],
-        capture_output=True, text=True
+        capture_output=True, text=True, timeout=15
     )
+    if r.returncode:
+        raise HTTPException(status_code=503, detail='Kubernetes unavailable')
     try:
-        return json.loads(r.stdout).get("items", [])
-    except json.JSONDecodeError:
-        return []
+        return json.loads(r.stdout)['items']
+    except (json.JSONDecodeError, KeyError):
+        raise HTTPException(status_code=503, detail='Invalid Kubernetes response')
 
 
 def parse_pod(pod):
     """Extract status info from pod object."""
     name = pod["metadata"]["name"]
-    cs = pod["status"].get("containerStatuses", [])
-
-    if not cs:
-        return {"name": name, "status": "Pending", "restarts": 0, "ready": False, "message": None}
-
-    c = cs[0]
-    restarts = c.get("restartCount", 0)
-    state = c.get("state", {})
-
-    if "waiting" in state:
-        return {
-            "name": name,
-            "status": state["waiting"].get("reason", "Unknown"),
-            "restarts": restarts,
-            "ready": False,
-            "message": state["waiting"].get("message", "")
-        }
-
-    if "running" in state:
-        return {
-            "name": name,
-            "status": "Running",
-            "restarts": restarts,
-            "ready": c.get("ready", False),
-            "message": None
-        }
-
-    return {"name": name, "status": "Terminated", "restarts": restarts, "ready": False, "message": None}
+    cs = pod["status"].get("containerStatuses") or []
+    restarts = sum(c.get("restartCount", 0) for c in cs)
+    ready = bool(cs) and all(c.get("ready") and "running" in c.get("state", {}) for c in cs)
+    status = "Running" if ready else ("NotReady" if cs else "Pending")
+    message = None
+    for c in cs:
+        for kind in ("waiting", "terminated"):
+            state = c.get("state", {}).get(kind, {})
+            if state.get("reason") in CRASH_REASONS:
+                return {"name": name, "status": state["reason"], "restarts": restarts, "ready": False, "message": state.get("message")}
+    return {"name": name, "status": status, "restarts": restarts, "ready": ready, "message": message}
 
 
 def detect_events(pods_data):
     """Compare current state with cache and emit crash/recovery events."""
     global pod_cache
 
+    active = {p["name"] for p in pods_data}
+    for key in list(pod_cache):
+        if key not in active:
+            del pod_cache[key]
     for pod in pods_data:
         name = pod["name"]
         prev = pod_cache.get(name, {"status": "Running", "restarts": 0})
@@ -188,7 +177,7 @@ async def websocket_endpoint(ws: WebSocket):
     await manager.connect(ws)
     try:
         while True:
-            pods = [parse_pod(p) for p in get_pods()]
+            pods = [parse_pod(p) for p in await asyncio.to_thread(get_pods)]
             detect_events(pods)
             await ws.send_json({
                 "pods": pods,
@@ -221,7 +210,7 @@ async def trigger_crash():
 
 
 @app.get("/api/pods")
-async def get_pod_status():
+def get_pod_status():
     """REST endpoint for current pod status."""
     return [parse_pod(p) for p in get_pods()]
 
@@ -229,7 +218,7 @@ async def get_pod_status():
 # ============== Prometheus Metrics Endpoints ==============
 
 @app.get("/api/metrics/request-rate")
-async def get_request_rate():
+def get_request_rate():
     """Get request rate over last 10 minutes."""
     end = int(time.time())
     start = end - 600
@@ -241,7 +230,7 @@ async def get_request_rate():
 
 
 @app.get("/api/metrics/restart-trends")
-async def get_restart_trends():
+def get_restart_trends():
     """Get restart counts per pod."""
     result = query_prometheus(
         f'kube_pod_container_status_restarts_total{{namespace="{NAMESPACE}"}}'
@@ -250,14 +239,14 @@ async def get_restart_trends():
 
 
 @app.get("/api/metrics/uptime")
-async def get_uptime():
+def get_uptime():
     """Get uptime per pod."""
     result = query_prometheus('service_uptime_seconds')
     return result
 
 
 @app.get("/api/metrics/health-summary")
-async def get_health_summary():
+def get_health_summary():
     """Get overall system health metrics."""
     total_requests = query_prometheus('sum(http_requests_total)')
     request_rate = query_prometheus('sum(rate(http_requests_total[1m]))')
@@ -277,7 +266,7 @@ async def get_health_summary():
     effective_crashes = max(explicit_crashes, inferred_crashes)
 
     return {
-        "success": True,
+        "success": all(r["success"] for r in (total_requests, request_rate, total_restarts, total_crashes, avg_uptime)),
         "prometheus_available": total_requests["success"],
         "total_requests": extract_sum(total_requests),
         "request_rate_per_sec": extract_sum(request_rate),
@@ -288,7 +277,7 @@ async def get_health_summary():
 
 
 @app.get("/api/metrics/risk-scores")
-async def get_risk_scores():
+def get_risk_scores():
     """Calculate risk scores for all pods."""
     pods = [parse_pod(p) for p in get_pods()]
     scores = []
