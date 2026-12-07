@@ -1,0 +1,32 @@
+name: Browser route integration
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: Install isolated browser runner
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser-smoke" --no-package-lock --no-save playwright@1.58.2
+          "$RUNNER_TEMP/browser-smoke/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Verify production-build routes with isolated API fixtures
+        working-directory: frontend
+        run: |
+          npm run start > "$RUNNER_TEMP/browser-server.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3000/ > /dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:3000/ > /dev/null || { cat "$RUNNER_TEMP/browser-server.log"; exit 1; }
+          SMOKE_PLAYWRIGHT="$RUNNER_TEMP/browser-smoke/node_modules/playwright" node ../tests/browser-route-smoke.cjs

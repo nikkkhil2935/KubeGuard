@@ -4,6 +4,26 @@ from fastapi.responses import Response
 import os, time, threading
 
 
+
+# Each service is built from its own Docker context. Keep this guard local.
+import hmac
+from hashlib import sha256
+from typing import Optional
+from fastapi import Depends, Header, HTTPException
+
+
+def require_chaos_token(authorization: Optional[str] = Header(default=None)):
+    configured = os.getenv("KG_CONTROL_TOKEN", "")
+    if len(configured) < 32:
+        raise HTTPException(status_code=503, detail="Chaos control token is not configured")
+    if not isinstance(authorization, str):
+        raise HTTPException(status_code=401, detail="Chaos control token required")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token or len(token) > 4096:
+        raise HTTPException(status_code=401, detail="Chaos control token required")
+    if not hmac.compare_digest(sha256(token.encode()).digest(), sha256(configured.encode()).digest()):
+        raise HTTPException(status_code=401, detail="Chaos control token invalid")
+
 app = FastAPI(title="KubeGuard Microservice")
 START_TIME = time.time()
 
@@ -52,14 +72,14 @@ def info():
     return {"version":VERSION,"pod":POD_NAME,"namespace":NAMESPACE}
 
 
-@app.get("/crash")
+@app.post("/crash", dependencies=[Depends(require_chaos_token)])
 def crash():
     CRASH_COUNT.labels(pod=POD_NAME, namespace=NAMESPACE).inc()
     print(f"CRASH triggered on {POD_NAME}", flush=True)
     os._exit(1)
 
 
-@app.get("/stress")
+@app.post("/stress", dependencies=[Depends(require_chaos_token)])
 def stress():
     end = time.time() + 10
     while time.time() < end:

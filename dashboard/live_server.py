@@ -10,9 +10,15 @@ from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from kubernetes import client, config
+
+if __package__:
+    from .control_auth import require_control_token
+else:
+    from control_auth import require_control_token
+
 
 
 import socketio
@@ -246,27 +252,34 @@ def api_summary():
     return {"pods": pods, "summary": _summary(pods)}
 
 
-@app.post("/api/actions/crash")
+@app.post("/api/actions/crash", dependencies=[Depends(require_control_token)])
 async def api_trigger_crash():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "warning", "message": "Triggering crash via API gateway..."})
     try:
-        requests.get(f"{GATEWAY_URL}/crash", timeout=3)
-    except Exception:
-        pass
+        response = await asyncio.to_thread(requests.post, f"{GATEWAY_URL}/crash", headers={"Authorization": "Bearer " + os.getenv("KG_CONTROL_TOKEN", "")}, timeout=3, allow_redirects=False)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Crash request to gateway failed") from exc
     return {"ok": True, "message": "Crash triggered"}
 
 
-@app.post("/api/integrations/test-discord")
+@app.post("/api/integrations/test-discord", dependencies=[Depends(require_control_token)])
 async def api_test_discord():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "info", "message": "Dispatching Discord test webhook..."})
-    _send_discord_test()
+    try:
+        await asyncio.to_thread(_send_discord_test)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Discord notification request failed") from exc
     return {"ok": True, "message": "Discord test sent"}
 
 
-@app.post("/api/integrations/test-slack")
+@app.post("/api/integrations/test-slack", dependencies=[Depends(require_control_token)])
 async def api_test_slack():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "info", "message": "Dispatching Slack test webhook..."})
-    _send_slack_test()
+    try:
+        await asyncio.to_thread(_send_slack_test)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Slack notification request failed") from exc
     return {"ok": True, "message": "Slack test sent"}
 
 
@@ -730,9 +743,15 @@ async function refreshStatus() {
   document.getElementById('grafUrlText').textContent = s.grafana_url;
 }
 
+async function controlRequest(path) {
+  const token = window.prompt('Enter dashboard operator access token');
+  if (!token) throw new Error('Action cancelled');
+  return fetch(path, { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+}
+
 async function testDiscord() {
   try {
-    const r = await fetch('/api/integrations/test-discord', { method: 'POST' });
+    const r = await controlRequest('/api/integrations/test-discord');
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || 'Discord test failed');
     addEvent(data.message, 'good');
@@ -743,7 +762,7 @@ async function testDiscord() {
 
 async function testSlack() {
   try {
-    const r = await fetch('/api/integrations/test-slack', { method: 'POST' });
+    const r = await controlRequest('/api/integrations/test-slack');
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || 'Slack test failed');
     addEvent(data.message, 'good');
@@ -753,8 +772,14 @@ async function testSlack() {
 }
 
 async function triggerCrash() {
-  await fetch('/api/actions/crash', { method: 'POST' });
-  addEvent('Crash requested from dashboard', 'bad');
+  try {
+    const response = await controlRequest('/api/actions/crash');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'Crash request failed');
+    addEvent(data.message, 'good');
+  } catch (e) {
+    addEvent('Crash request failed: ' + e.message, 'bad');
+  }
 }
 
 const ws = new WebSocket(`ws://${location.host}/ws`);

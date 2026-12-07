@@ -31,6 +31,12 @@ spec:
         - containerPort: 8000
           name: http
         env:
+        - name: KG_CONTROL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubeguard-control
+              key: token
+              optional: true
         - name: POD_NAME
           valueFrom:
             fieldRef:

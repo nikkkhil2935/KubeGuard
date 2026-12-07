@@ -1,4 +1,4 @@
-requests==2.31.0
+requests==2.34.2
 python-dotenv==1.0.0
 colorama==0.4.6
 kubernetes==29.0.0

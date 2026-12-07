@@ -17,7 +17,9 @@ import {
   Slack,
   Wifi,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";import { io, Socket } from "socket.io-client";import {
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { io } from "socket.io-client";
+import {
   Bar,
   BarChart,
   CartesianGrid,
@@ -123,9 +125,6 @@ export function DashboardClient() {
 
   const previousPodsRef = useRef<Map<string, Pod>>(new Map());
   const initializedRef = useRef(false);
-  const socketRef = useRef<Socket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
-  const reconnectAttemptsRef = useRef(0);
   const latestErrorAtRef = useRef<number>(0);
 
   const addTimeline = useCallback((kind: TimelineKind, message: string) => {
@@ -255,7 +254,9 @@ export function DashboardClient() {
 
       setActionLoading(action);
       try {
-        const response = await fetch(endpointMap[action], { method: "POST" });
+        const token = window.prompt("Enter dashboard operator access token");
+        if (!token) return;
+        const response = await fetch(endpointMap[action], { method: "POST", headers: { Authorization: "Bearer " + token } });
         const data = (await response.json()) as { message?: string; detail?: string; error?: string };
 
         if (!response.ok) {
@@ -274,8 +275,11 @@ export function DashboardClient() {
   );
 
   useEffect(() => {
-    void refreshSummary();
-    void refreshIntegrations();
+    // The initial refresh is scheduled outside the effect body and cancelled on cleanup.
+    const initialTimer = window.setTimeout(() => {
+      void refreshSummary();
+      void refreshIntegrations();
+    }, 0);
 
     const summaryTimer = window.setInterval(() => {
       void refreshSummary();
@@ -286,64 +290,52 @@ export function DashboardClient() {
     }, 15000);
 
     return () => {
+      window.clearTimeout(initialTimer);
       window.clearInterval(summaryTimer);
       window.clearInterval(statusTimer);
     };
   }, [refreshIntegrations, refreshSummary]);
 
   useEffect(() => {
-    let disposed = false;    const connect = () => {
-      if (disposed) {
-        return;
-      }
-
-      setWsState("connecting");
-      const socket = io(buildSocketIoUrl(), {
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 12000,
-      });
-      socketRef.current = socket;
-
-      socket.on("connect", () => {
-        if (disposed) {
-          socket.disconnect();
-          return;
-        }
-        reconnectAttemptsRef.current = 0;
-        setWsState("connected");
-      });
-
-      socket.on("metrics", (data: SummaryPayload) => {
-        try {
-          ingestPayload(data, "socket");
-        } catch {
-        }
-      });
-
-      socket.on("log", (data: { level: TimelineKind, message: string }) => {
-        addTimeline(data.level, data.message);
-      });
-
-      socket.on("disconnect", () => {
-        if (disposed) {
-          return;
-        }
-        setWsState("disconnected");
-      });
+    let disposed = false;
+    // Socket.IO owns its reconnect timers; this effect owns only its own socket.
+    const socket = io(buildSocketIoUrl(), {
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 12000,
+    });
+    const onReconnectAttempt = () => {
+      if (!disposed) setWsState("connecting");
     };
 
-    connect();
+    socket.io.on("reconnect_attempt", onReconnectAttempt);
+    socket.on("connect", () => {
+      if (!disposed) setWsState("connected");
+    });
+    socket.on("connect_error", () => {
+      if (!disposed) setWsState("disconnected");
+    });
+    socket.on("metrics", (data: SummaryPayload) => {
+      if (disposed) return;
+      try {
+        ingestPayload(data, "socket");
+      } catch {
+        // Ignore malformed or incomplete socket payloads.
+      }
+    });
+    socket.on("log", (data: { level: TimelineKind; message: string }) => {
+      if (!disposed) addTimeline(data.level, data.message);
+    });
+    socket.on("disconnect", () => {
+      if (!disposed) setWsState("disconnected");
+    });
 
     return () => {
       disposed = true;
-      if (reconnectTimerRef.current !== null) {
-        window.clearTimeout(reconnectTimerRef.current);
-      }
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-      }
+      socket.io.off("reconnect_attempt", onReconnectAttempt);
+      socket.removeAllListeners();
+      socket.disconnect();
     };
-  }, [ingestPayload]);
+  }, [addTimeline, ingestPayload]);
 
   const pods = useMemo(() => payload?.pods ?? [], [payload]);
   const summary = payload?.summary;

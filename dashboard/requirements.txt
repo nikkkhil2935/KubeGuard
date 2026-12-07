@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 websockets
-requests
+requests==2.34.2
 python-socketio
 python-dotenv
 kubernetes

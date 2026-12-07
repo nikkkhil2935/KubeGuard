@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """KubeGuard Dashboard - Real-time pod monitoring UI with Prometheus integration."""
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import subprocess
@@ -12,6 +12,12 @@ import time
 from datetime import datetime
 from collections import deque
 from pathlib import Path
+
+if __package__:
+    from .control_auth import require_control_token
+else:
+    from control_auth import require_control_token
+
 
 app = FastAPI(title="KubeGuard Dashboard")
 
@@ -196,7 +202,7 @@ async def websocket_endpoint(ws: WebSocket):
         manager.disconnect(ws)
 
 
-@app.post("/api/crash")
+@app.post("/api/crash", dependencies=[Depends(require_control_token)])
 async def trigger_crash():
     """Trigger a crash on the microservice."""
     events.appendleft({
@@ -207,9 +213,10 @@ async def trigger_crash():
         "time": datetime.now().isoformat()
     })
     try:
-        requests.get(f"{SERVICE_URL}/crash", timeout=2)
-    except:
-        pass  # Pod crashes, connection drops - expected
+        response = await asyncio.to_thread(requests.post, f"{SERVICE_URL}/crash", headers={"Authorization": "Bearer " + os.getenv("KG_CONTROL_TOKEN", "")}, timeout=2, allow_redirects=False)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Crash request outcome unavailable") from exc
     return {"status": "crash triggered"}
 
 
