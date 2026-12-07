@@ -108,6 +108,7 @@ def _get_cluster_state():
 
     state = []
     for pod in pods:
+        labels = pod.metadata.labels or {}
         cs = (pod.status.container_statuses or [None])[0]
         restarts = cs.restart_count if cs else 0
         ready = cs.ready if cs else False
@@ -125,7 +126,7 @@ def _get_cluster_state():
                 "ready": ready,
                 "restarts": restarts,
                 "reason": reason,
-                "service": pod.metadata.labels.get("component", pod.metadata.labels.get("app", "?")),
+                "service": labels.get("component", labels.get("app", "?")),
             }
         )
     return state
