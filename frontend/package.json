@@ -25,5 +25,8 @@
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.0",
     "typescript": "^5.5.4"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   }
 }
