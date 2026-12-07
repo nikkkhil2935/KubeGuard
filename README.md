@@ -156,9 +156,9 @@ This repository supports two operating modes:
 │  │  • GET  /ready         - Readiness check                                     │  │
 │  │  • GET  /info          - Service metadata                                    │  │
 │  │  • GET  /metrics       - Prometheus metrics                                  │  │
-│  │  • GET  /crash         - Intentional crash (testing)                         │  │
-│  │  • GET  /stress        - CPU stress test                                     │  │
-│  │  • GET  /oom           - Memory exhaustion test                              │  │
+│  │  • POST /crash         - Intentional crash (testing)                         │  │
+│  │  • POST /stress        - CPU stress test                                     │  │
+│  │  • POST /oom           - Memory exhaustion test                              │  │
 │  │  • GET  /api/process   - Orchestrated processing                             │  │
 │  │  • GET  /api/health-all- All services health check                           │  │
 │  └──────────────────────────────────────────────────────────────────────────────┘  │
@@ -669,9 +669,9 @@ All services (`api-gateway`, `core-service`, `worker-service`, `microservice`) e
 | `/ready` | GET | Kubernetes readiness probe | `{"status": "ready", "service": "<name>", "timestamp": "..."}` |
 | `/info` | GET | Service metadata | `{"service": "<name>", "version": "2.0.0", "uptime": <seconds>, "request_count": <int>}` |
 | `/metrics` | GET | Prometheus metrics | Prometheus text format |
-| `/crash` | GET | **Testing only** - Intentional crash | Process exits with code 1 |
-| `/stress` | GET | **Testing only** - CPU stress (5s) | `{"status": "stress_complete", "duration": 5}` |
-| `/oom` | GET | **Testing only** - Memory exhaustion | Process exits after allocating 1GB |
+| `/crash` | POST | **Testing only** - Intentional crash | Process exits with code 1 |
+| `/stress` | POST | **Testing only** - CPU stress (5s) | `{"status": "stress_complete", "duration": 5}` |
+| `/oom` | POST | **Testing only** - Memory exhaustion | Process exits after allocating 1GB |
 
 #### Example: Health Check Response
 
@@ -1871,10 +1871,10 @@ python -m pip install -r requirements.txt
 kubectl get pods -n kubeguard -w
 
 # Trigger baseline crash
-curl http://localhost:30080/crash
+curl -X POST -H "Authorization: Bearer $KG_CONTROL_TOKEN" http://localhost:30080/crash
 
 # Trigger advanced gateway crash path
-curl http://localhost:30081/crash
+curl -X POST -H "Authorization: Bearer $KG_CONTROL_TOKEN" http://localhost:30081/crash
 
 # Query health-all through gateway
 curl "http://localhost:30081/api/health-all"
@@ -1892,4 +1892,6 @@ Contributions are welcome! Please open an issue or pull request for bug fixes, i
 
 ## Operator control API security
 
-Configure `KG_CONTROL_TOKEN` (at least 32 high-entropy characters) in the Python dashboard process environment before enabling crash and notification actions. The live and Next.js dashboards prompt for it on each action; it is never built into a browser bundle or automatically injected by the proxy. The older dashboard's `/api/crash` also requires the Authorization bearer header. Keep the dashboard, gateway, direct chaos endpoints, Prometheus and cluster services on a private network; this change does not authenticate read-only monitoring or direct service endpoints. Use HTTPS for remote access.
+Configure `KG_CONTROL_TOKEN` (at least 32 high-entropy characters) in the Python dashboard process environment before enabling crash and notification actions. The live and Next.js dashboards prompt for it on each action; it is never built into a browser bundle or automatically injected by the proxy. The older dashboard's `/api/crash` also requires the Authorization bearer header. Keep the dashboard, gateway, direct chaos endpoints, Prometheus and cluster services on a private network; read-only monitoring is not authenticated. Use HTTPS for remote access.
+
+Direct service chaos routes now require POST and an Authorization bearer token. Provision the `kubeguard-control` Kubernetes Secret with key `token` in the workload namespace using your secret management process. Use the same `KG_CONTROL_TOKEN` on the dashboard and authorized local chaos runner. Missing configuration disables control operations; health checks remain available. Crash responses may be interrupted by the intended process exit; transport failures are not proof of success.
