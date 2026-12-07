@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """KubeGuard Advanced Chaos - OOM, CPU stress, cascade kill, and random modes."""
 import argparse
-import json
 import random
 import subprocess
-import threading
 import time
 from datetime import datetime
 
@@ -17,9 +15,9 @@ init(autoreset=True)
 
 
 if __package__:
-    from .recovery import snapshot, targets, delete, wait_recovery, ready, owner
+    from .recovery import snapshot, targets, delete, wait_recovery, ready
 else:
-    from recovery import snapshot, targets, delete, wait_recovery, ready, owner
+    from recovery import snapshot, targets, delete, wait_recovery, ready
 
 
 def service_request(target, action):

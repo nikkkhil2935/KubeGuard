@@ -12,6 +12,12 @@ from typing import Optional
 from fastapi import Depends, Header, HTTPException
 
 
+def _exit_after_ack():
+    # Give the ASGI response a brief opportunity to flush before exiting.
+    time.sleep(0.5)
+    os._exit(1)
+
+
 def require_chaos_token(authorization: Optional[str] = Header(default=None)):
     configured = os.getenv("KG_CONTROL_TOKEN", "")
     if len(configured) < 32:
@@ -78,7 +84,7 @@ def info():
 def crash(background_tasks: BackgroundTasks):
     CRASH_COUNT.labels(pod=POD_NAME, namespace=NAMESPACE).inc()
     print(f"CRASH triggered on {POD_NAME}", flush=True)
-    background_tasks.add_task(os._exit, 1)
+    background_tasks.add_task(_exit_after_ack)
     return {"status": "crash accepted", "pod": POD_NAME}
 
 

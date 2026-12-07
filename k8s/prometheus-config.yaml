@@ -42,8 +42,4 @@ data:
             action: replace
             target_label: pod
 
-      # Direct scrape of KubeGuard service
-      - job_name: 'kubeguard-service'
-        static_configs:
-          - targets: ['microservice.kubeguard.svc.cluster.local:8000']
-        metrics_path: /metrics
+      # Pods are already discovered above; scraping the service would double count them.

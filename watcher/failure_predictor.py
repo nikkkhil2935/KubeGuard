@@ -94,6 +94,7 @@ def run():
                     send_warning(pod, score, reasons)
                 elif score >= 20:
                     c, status = Fore.YELLOW, "MEDIUM"
+                    warned.discard(pod)
                 else:
                     c, status = Fore.GREEN, "HEALTHY"
                     warned.discard(pod)

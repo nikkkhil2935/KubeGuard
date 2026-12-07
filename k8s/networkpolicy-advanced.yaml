@@ -80,3 +80,17 @@ spec:
     - {protocol: TCP, port: 8000}
     - {protocol: TCP, port: 8001}
     - {protocol: TCP, port: 8002}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-basic-service-ingress
+  namespace: kubeguard
+spec:
+  podSelector:
+    matchLabels:
+      app: microservice
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 8000}

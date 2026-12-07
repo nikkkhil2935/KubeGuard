@@ -260,7 +260,7 @@ async def api_trigger_crash():
         response.raise_for_status()
     except requests.RequestException as exc:
         raise HTTPException(status_code=502, detail="Crash request to gateway failed") from exc
-    return {"ok": True, "message": "Crash triggered"}
+    return {"ok": True, "message": "Crash request accepted; verify recovery in pod status"}
 
 
 @app.post("/api/integrations/test-discord", dependencies=[Depends(require_control_token)])
