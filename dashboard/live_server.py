@@ -251,14 +251,20 @@ async def api_trigger_crash():
 @app.post("/api/integrations/test-discord")
 async def api_test_discord():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "info", "message": "Dispatching Discord test webhook..."})
-    _send_discord_test()
+    try:
+        await asyncio.to_thread(_send_discord_test)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Discord notification request failed") from exc
     return {"ok": True, "message": "Discord test sent"}
 
 
 @app.post("/api/integrations/test-slack")
 async def api_test_slack():
     await sio.emit("log", {"time": datetime.now().strftime("%H:%M:%S"), "level": "info", "message": "Dispatching Slack test webhook..."})
-    _send_slack_test()
+    try:
+        await asyncio.to_thread(_send_slack_test)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Slack notification request failed") from exc
     return {"ok": True, "message": "Slack test sent"}
 
 
