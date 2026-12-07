@@ -37,6 +37,12 @@ spec:
         - name: http
           containerPort: 8000
         env:
+        - name: KG_CONTROL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubeguard-control
+              key: token
+              optional: true
         - name: SERVICE_NAME
           value: api-gateway
         - name: POD_NAME
@@ -114,6 +120,12 @@ spec:
         - name: http
           containerPort: 8001
         env:
+        - name: KG_CONTROL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubeguard-control
+              key: token
+              optional: true
         - name: SERVICE_NAME
           value: core-service
         - name: POD_NAME
@@ -187,6 +199,12 @@ spec:
         - name: http
           containerPort: 8002
         env:
+        - name: KG_CONTROL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubeguard-control
+              key: token
+              optional: true
         - name: SERVICE_NAME
           value: worker-service
         - name: POD_NAME
