@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """KubeGuard Advanced Chaos - OOM, CPU stress, cascade kill, and random modes."""
 import argparse
-import json
 import random
 import subprocess
-import threading
 import time
 from datetime import datetime
 
@@ -16,78 +14,32 @@ from colorama import Fore, Style, init
 init(autoreset=True)
 
 
-def kubectl(cmd):
-    return subprocess.run(["kubectl"] + cmd, capture_output=True, text=True)
+if __package__:
+    from .recovery import snapshot, targets, delete, wait_recovery, ready
+else:
+    from recovery import snapshot, targets, delete, wait_recovery, ready
 
 
-def get_running_pods(namespace):
-    res = kubectl(["get", "pods", "-n", namespace, "-o", "json"])
-    if res.returncode != 0:
-        return []
+def service_request(target, action):
+    component = (target["metadata"].get("labels") or {}).get("component")
+    if action == "oom" and component is None:
+        raise ValueError("Basic microservice does not support OOM tests")
+    port = {"core-service": 8001, "worker-service": 8002}.get(component, 8000)
+    ip = target["status"].get("podIP")
+    token = os.getenv("KG_CONTROL_TOKEN", "")
+    if not ip or len(token) < 32:
+        raise ValueError("Pod IP and configured control token are required")
+    host = f"[{ip}]" if ":" in ip else ip
     try:
-        items = json.loads(res.stdout).get("items", [])
-    except json.JSONDecodeError:
-        return []
-
-    pods = []
-    for item in items:
-        phase = item.get("status", {}).get("phase")
-        cs = item.get("status", {}).get("containerStatuses", [])
-        if phase == "Running" and cs and all(c.get("ready") for c in cs):
-            pods.append(item["metadata"]["name"])
-    return pods
-
-
-def pod_delete(namespace, pod):
-    kubectl(["delete", "pod", pod, "-n", namespace, "--grace-period=0", "--force"])
-    print(f"{Fore.RED}[DELETE] {pod}{Style.RESET_ALL}")
-
-
-def pod_ip(namespace, pod):
-    res = kubectl(["get", "pod", pod, "-n", namespace, "-o", "jsonpath={.status.podIP}"])
-    return res.stdout.strip() if res.returncode == 0 else ""
-
-
-def oom_attack(namespace, pod):
-    ip = pod_ip(namespace, pod)
-    if ip:
-        try:
-            requests.post(f"http://{ip}:8000/oom", headers={"Authorization": "Bearer " + os.environ["KG_CONTROL_TOKEN"]}, timeout=2, allow_redirects=False).raise_for_status()
-        except Exception:
-            pass
-    print(f"{Fore.RED}[OOM] {pod}{Style.RESET_ALL}")
-
-
-def cpu_bomb(namespace, pod, duration=20):
-    ip = pod_ip(namespace, pod)
-
-    def _stress():
-        if not ip:
-            return
-        try:
-            requests.post(f"http://{ip}:8000/stress", headers={"Authorization": "Bearer " + os.environ["KG_CONTROL_TOKEN"]}, timeout=duration + 5, allow_redirects=False).raise_for_status()
-        except Exception:
-            pass
-
-    for _ in range(3):
-        threading.Thread(target=_stress, daemon=True).start()
-    print(f"{Fore.YELLOW}[CPU] stress launched on {pod} (x3){Style.RESET_ALL}")
-
-
-def cascade_kill(namespace, pods, count=2):
-    targets = random.sample(pods, min(count, len(pods)))
-    print(f"{Fore.RED}[CASCADE] targets={targets}{Style.RESET_ALL}")
-    for pod in targets:
-        threading.Thread(target=pod_delete, args=(namespace, pod), daemon=True).start()
-
-
-def wait_recovery(namespace, expected, timeout=90):
-    start = time.time()
-    while time.time() - start < timeout:
-        if len(get_running_pods(namespace)) >= expected:
-            return True, round(time.time() - start, 1)
-        time.sleep(3)
-    return False, timeout
+        response = requests.post(f"http://{host}:{port}/{action}",
+                                 headers={"Authorization": "Bearer " + token},
+                                 timeout=20, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            raise ValueError(f"Chaos request rejected: HTTP {response.status_code}")
+    except (requests.ConnectionError, requests.Timeout):
+        if action != "oom":
+            raise
+        # OOM can disconnect the request. Only observed recovery can establish success.
 
 
 def run(namespace, mode, duration):
@@ -96,7 +48,8 @@ def run(namespace, mode, duration):
     events = []
 
     while time.time() - start < duration:
-        pods = get_running_pods(namespace)
+        before = snapshot(namespace)
+        pods = targets(before)
         if not pods:
             print(f"{Fore.YELLOW}No running pods, retrying...{Style.RESET_ALL}")
             time.sleep(5)
@@ -106,19 +59,27 @@ def run(namespace, mode, duration):
         scenario = random.choice(["delete", "oom", "cpu", "cascade"]) if mode == "random" else mode
         target = random.choice(pods)
         ts = datetime.now().strftime("%H:%M:%S")
-        print(f"\n{Fore.RED}[{ts}] scenario={scenario.upper()} target={target}{Style.RESET_ALL}")
+        print(f"\n{Fore.RED}[{ts}] scenario={scenario.upper()} target={target['metadata']['name']}{Style.RESET_ALL}")
 
-        if scenario == "delete":
-            pod_delete(namespace, target)
-        elif scenario == "oom":
-            oom_attack(namespace, target)
-        elif scenario == "cpu":
-            cpu_bomb(namespace, target)
-        elif scenario == "cascade":
-            cascade_kill(namespace, pods, 2)
-
-        ok, elapsed = wait_recovery(namespace, expected)
-        state = "RECOVERED" if ok else "TIMEOUT"
+        started = time.monotonic()
+        try:
+            if scenario in {"delete", "cascade"}:
+                affected = [target] if scenario == "delete" else random.sample(pods, min(2, len(pods)))
+                for pod in affected:
+                    delete(namespace, pod)
+                ok, elapsed = wait_recovery(namespace, before, affected, deleted=True)
+            elif scenario == "oom":
+                service_request(target, "oom")
+                ok, elapsed = wait_recovery(namespace, before, [target])
+            else:
+                service_request(target, "stress")
+                current = snapshot(namespace)
+                ok = any(p["metadata"]["uid"] == target["metadata"]["uid"] and ready(p) for p in current)
+                elapsed = round(time.monotonic() - started, 1)
+        except (subprocess.SubprocessError, requests.RequestException, ValueError) as exc:
+            print(f"Chaos operation failed: {exc}")
+            ok, elapsed = False, round(time.monotonic() - started, 1)
+        state = ("STRESS COMPLETED" if scenario == "cpu" else "RECOVERED") if ok else "FAILED"
         color = Fore.GREEN if ok else Fore.YELLOW
         print(f"{color}[{state}] {elapsed}s{Style.RESET_ALL}")
         events.append({"scenario": scenario, "ok": ok, "t": elapsed})
@@ -139,4 +100,6 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["delete", "oom", "cpu", "cascade", "random"], default="random")
     parser.add_argument("--duration", type=int, default=120)
     args = parser.parse_args()
+    if args.duration <= 0:
+        parser.error('duration must be positive')
     run(args.namespace, args.mode, args.duration)

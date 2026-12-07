@@ -22,6 +22,7 @@ export async function proxyRequest(path: string, init: RequestInit = {}): Promis
       ...init,
       headers,
       cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(10000),
     });
 
     const body = await response.text();
@@ -41,7 +42,6 @@ export async function proxyRequest(path: string, init: RequestInit = {}): Promis
       {
         ok: false,
         error: "KubeGuard backend unavailable",
-        detail: error instanceof Error ? error.message : String(error),
       },
       { status: 502 },
     );

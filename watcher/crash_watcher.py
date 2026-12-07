@@ -25,7 +25,7 @@ cache = {}
 
 def get_pods():
     r = subprocess.run(["kubectl","get","pods","-n",NAMESPACE,"-o","json"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, timeout=20)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or "kubectl get pods failed").strip())
     try:
@@ -36,20 +36,22 @@ def get_pods():
 
 def parse_pod(pod):
     name = pod["metadata"]["name"]
-    cs   = pod["status"].get("containerStatuses", [])
-    if not cs: return name, "Pending", 0, None
-    c = cs[0]; restarts = c.get("restartCount", 0)
-    state = c.get("state", {})
-    if "waiting" in state:
-        reason = state["waiting"].get("reason","Unknown")
-        return name, reason, restarts, state["waiting"].get("message","")
-    if "running" in state:
-        return name, "Running" if c.get("ready") else "NotReady", restarts, None
-    return name, "Terminated", restarts, None
+    cs = pod["status"].get("containerStatuses") or []
+    if not cs:
+        return name, "Pending", 0, None
+    restarts = sum(c.get("restartCount", 0) for c in cs)
+    for c in cs:
+        for kind in ("waiting", "terminated"):
+            state = c.get("state", {}).get(kind, {})
+            if state.get("reason") in CRASH_REASONS:
+                return name, state["reason"], restarts, state.get("message")
+    if all(c.get("ready") and "running" in c.get("state", {}) for c in cs):
+        return name, "Running", restarts, None
+    return name, "NotReady", restarts, None
 
 
 def discord_alert(pod, status, restarts, msg=None, recovered=False, restart_delta=0):
-    if not DISCORD_WEBHOOK: return
+    if not DISCORD_WEBHOOK: return True
     if recovered:
         color, title = 65280, "Pod Recovered"
     elif restart_delta > 0 and status not in CRASH_REASONS:
@@ -77,8 +79,10 @@ def discord_alert(pod, status, restarts, msg=None, recovered=False, restart_delt
         if r.status_code < 200 or r.status_code >= 300:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
         print(f"{Fore.CYAN}[Discord] Sent: {pod} -> {status}{Style.RESET_ALL}")
+        return True
     except Exception as e:
         print(f"{Fore.RED}[Discord] FAIL: {e}{Style.RESET_ALL}")
+        return False
 
 
 def run():
@@ -91,13 +95,18 @@ def run():
     first_pass = True
     while True:
         try:
-            for pod in get_pods():
+            pods = get_pods()
+            active = {p['metadata']['name'] for p in pods}
+            for key in list(cache):
+                if key not in active:
+                    del cache[key]
+            for pod in pods:
                 name, status, restarts, msg = parse_pod(pod)
                 prev = cache.get(name, {"status":"Running","restarts":0,"alerted":False})
                 restart_delta = max(0, restarts - prev["restarts"])
                 crashed  = status in CRASH_REASONS
                 new_crash = crashed and not prev["alerted"]
-                recovered = not crashed and prev["status"] in CRASH_REASONS
+                recovered = status == "Running" and prev["alerted"]
                 clr = Fore.RED if crashed else (Fore.GREEN if status=="Running" else Fore.YELLOW)
                 icon = "RED" if crashed else ("GRN" if status=="Running" else "YLW")
                 print(f"{clr}[{icon}] {name:<50} {status:<25} restarts={restarts}{Style.RESET_ALL}")
@@ -107,16 +116,19 @@ def run():
                     continue
 
                 if new_crash:
-                    discord_alert(name, status, restarts, msg, restart_delta=restart_delta)
+                    if not discord_alert(name, status, restarts, msg, restart_delta=restart_delta):
+                        continue
                     cache[name] = {"status":status,"restarts":restarts,"alerted":True}
-                elif restart_delta > 0:
-                    discord_alert(name, status, restarts, msg, restart_delta=restart_delta)
-                    cache[name] = {"status":status,"restarts":restarts,"alerted":crashed}
+                elif restart_delta > 0 and not recovered:
+                    if not discord_alert(name, status, restarts, msg, restart_delta=restart_delta):
+                        continue
+                    cache[name] = {"status":status,"restarts":restarts,"alerted":crashed or prev["alerted"]}
                 elif recovered:
-                    discord_alert(name, status, restarts, recovered=True, restart_delta=restart_delta)
+                    if not discord_alert(name, status, restarts, recovered=True, restart_delta=restart_delta):
+                        continue
                     cache[name] = {"status":status,"restarts":restarts,"alerted":False}
                 else:
-                    cache[name] = {"status":status,"restarts":restarts,"alerted":prev["alerted"] if crashed else False}
+                    cache[name] = {"status":status,"restarts":restarts,"alerted":prev["alerted"] if status != "Running" else False}
             first_pass = False
             print(f"{Fore.BLUE}{'-'*80}{Style.RESET_ALL}")
         except Exception as e:

@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.responses import Response
 from prometheus_client import Counter, Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 import logging
@@ -45,6 +45,12 @@ from typing import Optional
 from fastapi import Depends, Header, HTTPException
 
 
+def _exit_after_ack():
+    # Give the ASGI response a brief opportunity to flush before exiting.
+    time.sleep(0.5)
+    os._exit(1)
+
+
 def require_chaos_token(authorization: Optional[str] = Header(default=None)):
     configured = os.getenv("KG_CONTROL_TOKEN", "")
     if len(configured) < 32:
@@ -62,9 +68,7 @@ def create_app(name: str) -> FastAPI:
 
     @app.middleware("http")
     async def metrics_middleware(request, call_next):
-        endpoint = request.url.path
-        timer = REQ_LATENCY.labels(service=SERVICE_NAME, endpoint=endpoint).time()
-        timer.__enter__()
+        started = time.monotonic()
         status_code = "500"
         try:
             response = await call_next(request)
@@ -74,7 +78,8 @@ def create_app(name: str) -> FastAPI:
             ERR_COUNTER.labels(service=SERVICE_NAME).inc()
             raise
         finally:
-            timer.__exit__(None, None, None)
+            endpoint = getattr(request.scope.get("route"), "path", "unmatched")
+            REQ_LATENCY.labels(service=SERVICE_NAME, endpoint=endpoint).observe(time.monotonic() - started)
             REQ_COUNTER.labels(service=SERVICE_NAME, endpoint=endpoint, status=status_code).inc()
 
     @app.get("/health")
@@ -99,11 +104,12 @@ def create_app(name: str) -> FastAPI:
             "namespace": NAMESPACE,
         }
 
-    @app.post("/crash", dependencies=[Depends(require_chaos_token)])
-    def crash():
+    @app.post("/crash", status_code=202, dependencies=[Depends(require_chaos_token)])
+    def crash(background_tasks: BackgroundTasks):
         CRASH_CTR.labels(service=SERVICE_NAME).inc()
         log.error("CRASH endpoint hit on %s", POD_NAME)
-        os._exit(1)
+        background_tasks.add_task(_exit_after_ack)
+        return {"status": "crash accepted", "pod": POD_NAME}
 
     @app.post("/stress", dependencies=[Depends(require_chaos_token)])
     def stress():
