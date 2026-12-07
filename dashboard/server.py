@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """KubeGuard Dashboard - Real-time pod monitoring UI with Prometheus integration."""
-from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import subprocess
@@ -213,9 +213,10 @@ async def trigger_crash():
         "time": datetime.now().isoformat()
     })
     try:
-        requests.get(f"{SERVICE_URL}/crash", timeout=2)
-    except:
-        pass  # Pod crashes, connection drops - expected
+        response = await asyncio.to_thread(requests.post, f"{SERVICE_URL}/crash", headers={"Authorization": "Bearer " + os.getenv("KG_CONTROL_TOKEN", "")}, timeout=2, allow_redirects=False)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail="Crash request outcome unavailable") from exc
     return {"status": "crash triggered"}
 
 
