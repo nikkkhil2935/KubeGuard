@@ -49,8 +49,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --ignore-scripts --save-exact next@15 react@19 react-dom@19
-      - run: npm install --ignore-scripts --save-dev --save-exact eslint-config-next@15 @types/react@19 @types/react-dom@19
+      - run: npm install --ignore-scripts --save-exact next@16 react@19 react-dom@19
+      - run: npm install --ignore-scripts --save-dev --save-exact eslint-config-next@16 eslint@9 @types/react@19 @types/react-dom@19
+      - name: Resolve compatible transitive patches
+        run: npm audit fix --package-lock-only --ignore-scripts --no-fund || test "$?" -eq 1
       - uses: actions/upload-artifact@v4
         with:
           name: next-upgrade-candidate
