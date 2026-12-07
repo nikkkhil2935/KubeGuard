@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """KubeGuard Dashboard - Real-time pod monitoring UI with Prometheus integration."""
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import subprocess
@@ -12,6 +12,12 @@ import time
 from datetime import datetime
 from collections import deque
 from pathlib import Path
+
+if __package__:
+    from .control_auth import require_control_token
+else:
+    from control_auth import require_control_token
+
 
 app = FastAPI(title="KubeGuard Dashboard")
 
@@ -196,7 +202,7 @@ async def websocket_endpoint(ws: WebSocket):
         manager.disconnect(ws)
 
 
-@app.post("/api/crash")
+@app.post("/api/crash", dependencies=[Depends(require_control_token)])
 async def trigger_crash():
     """Trigger a crash on the microservice."""
     events.appendleft({
