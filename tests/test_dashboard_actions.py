@@ -1,5 +1,6 @@
 import asyncio
 import importlib
+import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +10,20 @@ from fastapi import HTTPException
 # No live cluster or credentials are needed to import the dashboard.
 with patch("kubernetes.config.load_incluster_config"), patch("kubernetes.client.CoreV1Api"):
     dashboard = importlib.import_module("dashboard.live_server")
+
+
+class ControlTokenTests(unittest.TestCase):
+    def test_control_actions_fail_closed(self):
+        with patch.dict(os.environ, {"KG_CONTROL_TOKEN": ""}):
+            with self.assertRaises(HTTPException) as error:
+                dashboard.require_control_token(None)
+            self.assertEqual(error.exception.status_code, 503)
+        with patch.dict(os.environ, {"KG_CONTROL_TOKEN": "x" * 32}):
+            for header in [None, "Bearer bad", "Basic " + "x" * 32]:
+                with self.assertRaises(HTTPException) as error:
+                    dashboard.require_control_token(header)
+                self.assertEqual(error.exception.status_code, 401)
+            dashboard.require_control_token("Bearer " + "x" * 32)
 
 
 class DashboardActionTests(unittest.IsolatedAsyncioTestCase):
