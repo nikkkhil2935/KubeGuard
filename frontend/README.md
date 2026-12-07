@@ -53,3 +53,7 @@ NEXT_PUBLIC_KG_WS_PORT=9001
 ```
 
 `KG_BACKEND_URL` is used by Next.js API route proxies.
+
+## Toolchain
+
+Use Node.js 22 LTS for the Next.js 16 and React 19 frontend. Run `npm ci`, `npm run build`, `npm run typecheck`, and `npm run lint`. Linting uses ESLint 9 directly rather than the removed `next lint` command.
