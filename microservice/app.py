@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from prometheus_client import Counter, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from fastapi.responses import Response
 import os, time, threading
@@ -54,12 +54,14 @@ threading.Thread(target=_uptime_loop, daemon=True).start()
 
 @app.middleware("http")
 async def count_requests(request, call_next):
-    REQUEST_COUNT.labels(
-        endpoint=request.url.path,
-        pod=POD_NAME,
-        namespace=NAMESPACE,
-    ).inc()
-    return await call_next(request)
+    try:
+        return await call_next(request)
+    finally:
+        REQUEST_COUNT.labels(
+            endpoint=getattr(request.scope.get("route"), "path", "unmatched"),
+            pod=POD_NAME,
+            namespace=NAMESPACE,
+        ).inc()
 
 
 @app.get("/health")
@@ -72,11 +74,12 @@ def info():
     return {"version":VERSION,"pod":POD_NAME,"namespace":NAMESPACE}
 
 
-@app.post("/crash", dependencies=[Depends(require_chaos_token)])
-def crash():
+@app.post("/crash", status_code=202, dependencies=[Depends(require_chaos_token)])
+def crash(background_tasks: BackgroundTasks):
     CRASH_COUNT.labels(pod=POD_NAME, namespace=NAMESPACE).inc()
     print(f"CRASH triggered on {POD_NAME}", flush=True)
-    os._exit(1)
+    background_tasks.add_task(os._exit, 1)
+    return {"status": "crash accepted", "pod": POD_NAME}
 
 
 @app.post("/stress", dependencies=[Depends(require_chaos_token)])

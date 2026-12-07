@@ -20,7 +20,7 @@ spec:
   template:
     metadata:
       labels:
-        app: microservice
+        app: kubeguard-advanced
         component: api-gateway
         team: s8ul
       annotations:
@@ -28,7 +28,7 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: "/metrics"
     spec:
-      serviceAccountName: kubeguard-controller
+      automountServiceAccountToken: false
       containers:
       - name: api-gateway
         image: kubeguard-api-gateway:latest
@@ -103,7 +103,7 @@ spec:
   template:
     metadata:
       labels:
-        app: microservice
+        app: kubeguard-advanced
         component: core-service
         team: s8ul
       annotations:
@@ -111,7 +111,7 @@ spec:
         prometheus.io/port: "8001"
         prometheus.io/path: "/metrics"
     spec:
-      serviceAccountName: kubeguard-controller
+      automountServiceAccountToken: false
       containers:
       - name: core-service
         image: kubeguard-core-service:latest
@@ -182,7 +182,7 @@ spec:
   template:
     metadata:
       labels:
-        app: microservice
+        app: kubeguard-advanced
         component: worker-service
         team: s8ul
       annotations:
@@ -190,7 +190,7 @@ spec:
         prometheus.io/port: "8002"
         prometheus.io/path: "/metrics"
     spec:
-      serviceAccountName: kubeguard-controller
+      automountServiceAccountToken: false
       containers:
       - name: worker-service
         image: kubeguard-worker-service:latest
