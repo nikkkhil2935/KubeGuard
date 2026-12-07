@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """KubeGuard Unified Live Dashboard - Professional all-in-one ops view on port 9001."""
 import asyncio
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -77,11 +78,16 @@ def _query_prometheus(query: str) -> float:
         response.raise_for_status()
         payload = response.json()
         if payload.get("status") != "success":
-            return 0.0
-        results = payload.get("data", {}).get("result", [])
-        return sum(float(item["value"][1]) for item in results)
-    except Exception:
-        return 0.0
+            raise ValueError("Prometheus query failed")
+        results = payload["data"]["result"]
+        if not isinstance(results, list):
+            raise ValueError("Unexpected Prometheus result")
+        value = sum(float(item["value"][1]) for item in results)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite Prometheus result")
+        return value
+    except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as exc:
+        raise HTTPException(status_code=503, detail="Prometheus metrics unavailable") from exc
 
 
 def _prometheus_up() -> bool:
