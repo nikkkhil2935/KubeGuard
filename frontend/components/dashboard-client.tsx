@@ -255,7 +255,9 @@ export function DashboardClient() {
 
       setActionLoading(action);
       try {
-        const response = await fetch(endpointMap[action], { method: "POST" });
+        const token = window.prompt("Enter dashboard operator access token");
+        if (!token) return;
+        const response = await fetch(endpointMap[action], { method: "POST", headers: { Authorization: "Bearer " + token } });
         const data = (await response.json()) as { message?: string; detail?: string; error?: string };
 
         if (!response.ok) {
